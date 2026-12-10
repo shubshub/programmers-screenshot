@@ -25,7 +25,7 @@ from .overlay import Overlay
 from .render import Renderer
 
 APP_ID = "com.github.shubshub.programmers-screenshot"
-VERSION = "0.31.0"
+VERSION = "0.31.1"
 
 EXIT_OK = 0
 EXIT_CANCELLED = 1
