@@ -43,6 +43,56 @@ def _shift_held(event):
     return bool(event.state & Gdk.ModifierType.SHIFT_MASK)
 
 
+class _Shifted:
+    """A pointer event moved from one window's coordinates into the overlay's."""
+
+    def __init__(self, event, dx, dy):
+        self._event = event
+        self.x = event.x + dx
+        self.y = event.y + dy
+
+    def __getattr__(self, name):
+        return getattr(self._event, name)
+
+
+class _Windows:
+    """The overlay's windows, each with the overlay area it shows, as one.
+
+    Redraws are asked for in overlay coordinates and passed to every window
+    shifted into its own; cairo drops whatever falls outside it.
+    """
+
+    def __init__(self, windows):
+        self.windows = windows
+
+    def get_display(self):
+        return self.windows[0][0].get_display()
+
+    def queue_draw(self):
+        for window, _area in self.windows:
+            window.queue_draw()
+
+    def queue_draw_area(self, x, y, width, height):
+        for window, area in self.windows:
+            window.queue_draw_area(int(x - area.x), int(y - area.y), width, height)
+
+    def show_all(self):
+        for window, _area in self.windows:
+            window.show_all()
+
+    def show(self):
+        for window, _area in self.windows:
+            window.show()
+
+    def hide(self):
+        for window, _area in self.windows:
+            window.hide()
+
+    def destroy(self):
+        for window, _area in self.windows:
+            window.destroy()
+
+
 class Overlay:
     """Runs a modal session and returns the captured pixbuf, or None.
 
@@ -79,6 +129,7 @@ class Overlay:
         self._grab_attempts = 0
 
         self.window = self._build_window()
+        self._connect()
         # A bar on every monitor, so the controls are wherever you are looking.
         # The one the pointer started on comes first and counts as primary.
         self.monitors = self._overlay_monitors()
@@ -96,41 +147,68 @@ class Overlay:
     # -- setup -------------------------------------------------------------
 
     def _build_window(self):
+        """The overlay's windows, behind one object that stands for them all.
+
+        X11 gets one override-redirect window placed over the whole virtual
+        screen. Wayland lets a client neither place a window nor span monitors,
+        and a plain fullscreen() lands on just one of them, so there it is one
+        fullscreen window per monitor, each showing its own slice.
+        """
         display = Gdk.Display.get_default()
-        # An override-redirect window can be placed exactly, which matters on
-        # multi-monitor X11. Wayland allows neither, so settle for fullscreen.
-        on_x11 = capture.is_x11(display)
-        window = Gtk.Window(
-            type=Gtk.WindowType.POPUP if on_x11 else Gtk.WindowType.TOPLEVEL
-        )
+        if capture.is_x11(display):
+            window = self._new_window(Gtk.WindowType.POPUP)
+            window.move(int(self.bounds.x), int(self.bounds.y))
+            window.resize(int(self.bounds.width), int(self.bounds.height))
+            return _Windows([(window, Rect(0, 0, self.bounds.width, self.bounds.height))])
+        screen = Gdk.Screen.get_default()
+        windows = []
+        for index, monitor in enumerate(capture.monitor_rects(display)):
+            window = self._new_window(Gtk.WindowType.TOPLEVEL)
+            window.fullscreen_on_monitor(screen, index)
+            windows.append((window, monitor.translated(-self.bounds.x, -self.bounds.y)))
+        return _Windows(windows)
+
+    def _new_window(self, kind):
+        window = Gtk.Window(type=kind)
         window.set_app_paintable(True)
         window.set_decorated(False)
         window.set_keep_above(True)
         window.set_skip_taskbar_hint(True)
         window.set_skip_pager_hint(True)
         window.set_default_size(int(self.bounds.width), int(self.bounds.height))
-
-        if on_x11:
-            window.move(int(self.bounds.x), int(self.bounds.y))
-            window.resize(int(self.bounds.width), int(self.bounds.height))
-        else:
-            window.fullscreen()
-
         window.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
             | Gdk.EventMask.KEY_PRESS_MASK
         )
-        window.connect("realize", self._on_realize)
-        window.connect("map-event", self._on_map)
-        window.connect("draw", self._on_draw)
-        window.connect("button-press-event", self._on_press)
-        window.connect("button-release-event", self._on_release)
-        window.connect("motion-notify-event", self._on_motion)
-        window.connect("key-press-event", self._on_key)
-        window.connect("destroy", lambda *_: Gtk.main_quit())
         return window
+
+    def _connect(self):
+        """Wire every window up, in overlay coordinates.
+
+        Each window sees its own corner as (0, 0), so the draw is shifted by
+        its monitor's offset and so is every pointer event. A drag carried
+        from one monitor onto another keeps reporting to the window it started
+        in, past its edge, which comes out right once shifted the same way.
+        """
+        for window, area in self.window.windows:
+            offset = (area.x, area.y)
+            window.connect("realize", self._on_realize)
+            window.connect("map-event", self._on_map)
+            window.connect("draw", self._draw_shifted, offset)
+            for signal, handler in (
+                ("button-press-event", self._on_press),
+                ("button-release-event", self._on_release),
+                ("motion-notify-event", self._on_motion),
+            ):
+                window.connect(signal, lambda w, e, o, h=handler: h(w, _Shifted(e, *o)), offset)
+            window.connect("key-press-event", self._on_key)
+            window.connect("destroy", lambda *_: Gtk.main_level() and Gtk.main_quit())
+
+    def _draw_shifted(self, widget, cr, offset):
+        cr.translate(-offset[0], -offset[1])
+        return self._on_draw(widget, cr)
 
     def _overlay_monitors(self):
         """Every monitor in overlay coordinates, the pointer's one first."""
@@ -164,8 +242,12 @@ class Overlay:
         self._set_cursor("crosshair")
 
     def _on_map(self, widget, event):
-        self._grab_attempts = 0
-        GLib.idle_add(self._take_grab)
+        # Only a single window can hold the grab. On Wayland, GTK fakes one by
+        # sending every pointer event to the grabbing window, which would
+        # leave the other monitors' windows deaf.
+        if len(self.window.windows) == 1:
+            self._grab_attempts = 0
+            GLib.idle_add(self._take_grab)
         return False
 
     def _take_grab(self):
@@ -173,7 +255,7 @@ class Overlay:
         hold a grab, so retry briefly before giving up and running without."""
         seat = self.window.get_display().get_default_seat()
         status = seat.grab(
-            self.window.get_window(),
+            self.window.windows[0][0].get_window(),
             Gdk.SeatCapabilities.ALL,
             True,
             self._cursor("crosshair"),
@@ -192,9 +274,10 @@ class Overlay:
         return Gdk.Cursor.new_from_name(self.window.get_display(), name)
 
     def _set_cursor(self, name):
-        gdk_window = self.window.get_window()
-        if gdk_window is not None:
-            gdk_window.set_cursor(self._cursor(name))
+        cursor = self._cursor(name)
+        for window, _area in self.window.windows:
+            if window.get_window() is not None:
+                window.get_window().set_cursor(cursor)
 
     def _finish(self, result):
         self.result = result
@@ -402,7 +485,7 @@ class Overlay:
         over_bar = self.toolbars.covers(event.x, event.y)
         self._set_cursor("default" if over_bar else "crosshair")
         if self.toolbars.set_hover(event.x, event.y):
-            widget.queue_draw()
+            self.window.queue_draw()
         else:
             self._redraw_guides(previous)
         return True
@@ -463,7 +546,7 @@ class Overlay:
                 self.active_tool.finish((event.x, event.y), _shift_held(event))
             )
             self._last_damage = None
-            widget.queue_draw()
+            self.window.queue_draw()
         return True
 
     def _on_key(self, widget, event):
