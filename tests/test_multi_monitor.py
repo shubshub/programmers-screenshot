@@ -15,11 +15,13 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, Gtk  # noqa: E402
 
-from support import Checker, Harness  # noqa: E402
+from support import Checker, Harness, event, pixel  # noqa: E402
 
 from programmers_screenshot import capture, theme, toolbar  # noqa: E402
+from programmers_screenshot.geometry import Rect, union  # noqa: E402
+from programmers_screenshot.overlay import _Shifted, _Windows  # noqa: E402
 
 
 def centre(rect):
@@ -34,6 +36,76 @@ def canvas_point_on(monitor):
     )
 
 
+class FakeWindow:
+    """Records the redraws it is asked for, in its own coordinates."""
+
+    def __init__(self):
+        self.areas = []
+
+    def queue_draw_area(self, *area):
+        self.areas.append(area)
+
+    def queue_draw(self):
+        pass
+
+
+def check_window_per_monitor(check):
+    """Wayland's one window per monitor, on a made-up desk.
+
+    The layout is the one the bug was found on: a shorter monitor on the
+    left, 120px lower than the taller one to its right. Each monitor's part of
+    the frozen screen is a different colour, so a slice shown on the wrong
+    monitor, or shifted, reads back as the wrong colour.
+    """
+    left, right = Rect(0, 120, 1920, 1080), Rect(1920, 0, 1920, 1200)
+    bounds = union([left, right])
+    pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8,
+                                  int(bounds.width), int(bounds.height))
+    pixbuf.fill(0x000000FF)
+    pixbuf.new_subpixbuf(0, 120, 1920, 1080).fill(0xFF0000FF)
+    pixbuf.new_subpixbuf(1920, 0, 1920, 1200).fill(0x0000FFFF)
+    h = Harness(pixbuf, bounds, monitors=[left, right])
+    windows = [(FakeWindow(), left), (FakeWindow(), right)]
+    h.overlay.window = _Windows(windows)
+
+    check.section("each monitor's window shows its own slice")
+    for name, monitor, colour in (("left", left, 0), ("right", right, 2)):
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24,
+                                     int(monitor.width), int(monitor.height))
+        h.overlay._draw_shifted(None, cairo.Context(surface),
+                                (monitor.x, monitor.y))
+        surface.flush()
+        stride = surface.get_stride()
+        # Just under the bar and at the very bottom: a shift would put black
+        # or the other monitor's colour at one of them.
+        below_bar = theme.BAR_HEIGHT + theme.SETTINGS_HEIGHT + 2
+        for y in (below_bar, int(monitor.height) - 2):
+            offset = y * stride + 4
+            rgb = tuple(surface.get_data()[offset + 2 - i] for i in range(3))
+            check("%s window at y=%d is its own colour" % (name, y),
+                  rgb[colour] > 0 and rgb[2 - colour] == 0, rgb)
+
+    check.section("a press on a window lands where it was on the screen")
+    h.use_tool("rectangle")
+    for name, monitor in (("left", left), ("right", right)):
+        h.overlay._on_press(None, _Shifted(event(100, 300), monitor.x, monitor.y))
+        h.overlay._on_motion(None, _Shifted(event(200, 400), monitor.x, monitor.y))
+        h.overlay._on_release(None, _Shifted(event(200, 400), monitor.x, monitor.y))
+        check("%s region starts at its monitor's (100, 300)" % name,
+              h.region is not None
+              and (h.region.x, h.region.y) == (monitor.x + 100, monitor.y + 300),
+              h.region)
+    check("and its pixels are that monitor's",
+          h.region is not None and pixel(h.overlay.render(), 0, 0) == (0, 0, 255))
+
+    check.section("a redraw reaches every window, in its own coordinates")
+    h.overlay.window.queue_draw_area(1900, 200, 40, 10)
+    check("the left window is told (1900, 80)",
+          windows[0][0].areas[-1] == (1900, 80, 40, 10), windows[0][0].areas)
+    check("the right window is told (-20, 200)",
+          windows[1][0].areas[-1] == (-20, 200, 40, 10), windows[1][0].areas)
+
+
 def main():
     Gtk.init_check()
     display = Gdk.Display.get_default()
@@ -42,6 +114,7 @@ def main():
     # one bar appears per monitor, whatever the arrangement happens to be.
     screens = capture.monitor_rects(display)
     check = Checker()
+    check_window_per_monitor(check)
 
     h = Harness(pixbuf, bounds, monitors=screens)
     bars = h.overlay.toolbars.bars
