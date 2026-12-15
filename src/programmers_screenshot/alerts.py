@@ -25,16 +25,18 @@ from .paths import spawn_detached
 TITLE = "Programmers Screenshot"
 WIDTH = 460
 MAX_HEIGHT = 320   # past this the body scrolls rather than growing the window
+UPDATE = 1         # response for the Update now button
 
 
-def show(heading, body, label=None, uri=None):
+def show(heading, body, label=None, uri=None, update=None):
     """Put up an alert window, in a process of its own. False if it could not.
 
     Returns rather than raising, and the caller ignores it: an update notice
     that cannot be shown is not worth interrupting anything over.
     """
     payload = json.dumps(
-        {"heading": heading, "body": body, "label": label, "uri": uri}
+        {"heading": heading, "body": body, "label": label, "uri": uri,
+         "update": update}
     )
     return spawn_detached(["--alert", payload])
 
@@ -72,6 +74,9 @@ def build(notice):
     dialog.add_button("Close", Gtk.ResponseType.CLOSE)
     if notice.get("label") and notice.get("uri"):
         dialog.add_button(notice["label"], Gtk.ResponseType.ACCEPT)
+    if notice.get("update"):
+        dialog.add_button("Update now", UPDATE)
+        dialog.set_default_response(UPDATE)
     return dialog
 
 
@@ -89,6 +94,17 @@ def run(payload):
     answer = dialog.run()
     dialog.destroy()
 
+    if answer == UPDATE:
+        from . import updates   # here: updates imports this module
+        if updates.install(notice["update"]):
+            outcome = {"heading": "Updated",
+                       "body": "The new version runs from your next screenshot."}
+        else:
+            outcome = {"heading": "The update did not install",
+                       "body": "It may have been cancelled. The release page "
+                               "has the .deb to install by hand.",
+                       "label": "Release notes", "uri": notice.get("uri")}
+        return run(json.dumps(outcome))
     if answer == Gtk.ResponseType.ACCEPT:
         with contextlib.suppress(GLib.Error):
             Gio.AppInfo.launch_default_for_uri(notice["uri"], None)

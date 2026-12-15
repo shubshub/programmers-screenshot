@@ -19,15 +19,22 @@ import gzip
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 
 from . import alerts, state
-from .paths import PROGRAM
+from .paths import PROGRAM, running_program
 
 LATEST_URL = "https://api.github.com/repos/shubshub/programmers-screenshot/releases/latest"
 RELEASES_URL = "https://github.com/shubshub/programmers-screenshot/releases"
+# Where a release's .deb may come from. Anything else in the API reply is
+# ignored, so a tampered answer cannot point the installer at another host.
+DOWNLOADS = RELEASES_URL + "/download/"
+INSTALLED = "/usr/bin/" + PROGRAM
 
 CHECK_EVERY = 24 * 60 * 60   # seconds
 TIMEOUT = 5                  # seconds; a screenshot tool does not wait about
@@ -78,7 +85,9 @@ def due(now=None, store=None):
 
 
 def fetch(url=LATEST_URL):
-    """The latest release, as (version, page url). None if we cannot tell.
+    """The latest release, as (version, page url, .deb url or None).
+
+    None if we cannot tell.
 
     Every failure is None: no network, no DNS, a 403 for rate limiting, a
     body that is not the JSON we expected. There is nothing a user could do
@@ -94,7 +103,16 @@ def fetch(url=LATEST_URL):
     if not isinstance(tag, str):
         return None
     page = payload.get("html_url")
-    return (tag, page if isinstance(page, str) else RELEASES_URL)
+    return (tag, page if isinstance(page, str) else RELEASES_URL, deb_url(payload))
+
+
+def deb_url(payload):
+    """The release's .deb, if it has one from our own release downloads."""
+    for asset in payload.get("assets") or []:
+        url = asset.get("browser_download_url") if isinstance(asset, dict) else None
+        if isinstance(url, str) and url.startswith(DOWNLOADS) and url.endswith("_all.deb"):
+            return url
+    return None
 
 
 def run_check(current, fetcher=fetch):
@@ -108,7 +126,10 @@ def run_check(current, fetcher=fetch):
     if found is None:
         return False
 
-    tag, page = found
+    tag, page = found[:2]
+    # Only the installed package can update itself: a checkout updates
+    # through git, and apt would install beside it, not over it.
+    deb = found[2] if len(found) > 2 and running_program() == INSTALLED else None
     if not is_newer(tag, current):
         return False
     if state.load().get("announced") == tag:
@@ -121,8 +142,32 @@ def run_check(current, fetcher=fetch):
         ".deb from the release page." % (PROGRAM, tag.lstrip("v"), current),
         "Release notes",
         page,
+        update=deb,
     )
     return True
+
+
+def install(url, download=urllib.request.urlretrieve, run=subprocess.run):
+    """Download a release's .deb and install it through apt. True if it took.
+
+    pkexec puts up the desktop's password prompt; cancelling it is a failure
+    like any other. The download goes in a folder of our own and is removed
+    either way.
+    """
+    if not url.startswith(DOWNLOADS):
+        return False
+    folder = tempfile.mkdtemp(prefix=PROGRAM + "-update-")
+    try:
+        path = os.path.join(folder, url.rsplit("/", 1)[-1])
+        download(url, path)
+        os.chmod(folder, 0o755)   # apt hands the file to its _apt user
+        result = run(["pkexec", "apt-get", "install", "-y", path],
+                     stdin=subprocess.DEVNULL)
+        return result.returncode == 0
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
