@@ -8,3 +8,199 @@ programmers-screenshot (0.32.0) noble; urgency=medium
 
  -- Shubshub  Tue, 15 Dec 2026 02:05:21 +0000
 
+programmers-screenshot (0.31.1) noble; urgency=medium
+
+  * Under Wayland the overlay covers every monitor. It was one fullscreen
+    window, which the desktop puts on a single monitor, so the others stayed
+    live with no toolbar. It now opens a window on each monitor, each showing
+    that monitor's own part of the screen.
+  * Fixes the picture and every mark being shifted on a Wayland desk whose
+    monitors are not lined up at the top. X11 is unchanged.
+
+ -- Shubshub  Thu, 10 Dec 2026 02:59:46 +0000
+
+programmers-screenshot (0.31.0) noble; urgency=medium
+
+  * Release the PC package alongside the first native Android APK, with a
+    shared version. The desktop capture and recording behaviour is unchanged.
+  * Android: screenshot capture through a user-enabled accessibility service,
+    Samsung Side/Power + Volume Up shortcut, and a Quick Settings tile.
+  * Android: region cropping, drawing, shapes, measurement, colour picking,
+    redaction, pixelation, steps and text, with undo/redo and PNG save/share.
+  * Android: One UI-inspired light/dark styling and labelled, equally sized
+    controls in scrollable side panels, hidden until opened by edge swipes
+    or their reveal buttons.
+  * Build and validate a release-signed APK alongside the Debian package;
+    publish both packages and SHA-256 checksums in the same release.
+
+ -- Shubshub  Thu, 19 Nov 2026 10:38:00 +0000
+
+programmers-screenshot (0.30.0) noble; urgency=medium
+
+  * --record works under Wayland. No program may read the screen there, so
+    the recording goes through the desktop portal's screencast: the portal
+    shares the monitor the area is on as a PipeWire stream, and GStreamer
+    crops it to the area and writes a VP8 WebM, with the microphone as Opus.
+    The record dot and the Mic row now appear under Wayland too.
+  * The desktop asks which screen to share the first time only. It hands
+    back a token that skips the question after that, so a hotkey can still
+    start and stop a recording. An area on a screen that was not shared
+    fails with a notification, and the next recording asks again.
+  * Under Wayland the Stop bar is placed through XWayland, since a Wayland
+    window cannot choose where it goes. Without XWayland there is no bar;
+    the dot in the status area and the second keypress still stop it.
+  * pulseaudio-utils joins Recommends. The Mic row lists microphones with
+    pactl, and stock Ubuntu does not always have it, so the row could be
+    missing with no word as to why. GStreamer's tools, PipeWire source and
+    good plugins join it too, for the Wayland recording.
+
+ -- Shubshub  Mon, 12 Oct 2026 16:51:35 +1300
+
+programmers-screenshot (0.29.0) noble; urgency=medium
+
+  * A recording can carry the microphone. Pick one on the Mic row under the
+    toolbar, which comes up with the Region tool when recording is possible:
+    None, then every input PulseAudio or PipeWire reports. The choice is
+    remembered. --mic with nothing picked uses the desktop's default input.
+    The sound goes into the same WebM as Opus; --gif has none, so it is
+    silent.
+  * While a recording runs, a small bar -- a red dot, the time so far, and
+    Stop -- sits just outside the recorded area: below it if there is room,
+    else above or beside it, on the area's own monitor first. Outside,
+    because X11 cannot leave one window out of what ffmpeg records, so the
+    bar is never in the video. If the area fills every monitor there is
+    nowhere for it to go unseen, and it is not shown; the dot in the status
+    area still stops the recording.
+  * The palette's settings rows wrap instead of running off the edge.
+
+ -- Shubshub  Mon, 12 Oct 2026 15:54:20 +1300
+
+programmers-screenshot (0.28.0) noble; urgency=medium
+
+  * --record takes a WebM of a region instead of a picture of it. The
+    overlay comes up with the region tool only, Capture (or Enter) starts
+    it, and the command exits at once printing the path it is filling, so
+    binding one key to --record gives start and stop on that key: running
+    it again stops the recording. ffmpeg does the encoding and joins
+    Recommends; without it, one clear error naming the package.
+  * A red record dot sits beside Capture on the toolbar and on the floating
+    palette, so an ordinary screenshot run can become a recording without
+    starting again. It is only offered where recording would work.
+  * While a recording runs there is a dot in the desktop's status area
+    carrying Stop recording -- the top bar, beside the volume and the
+    battery, rather than a button behind a notification's expander arrow.
+    It needs no extra package: StatusNotifierItem is a D-Bus interface, and
+    it is served over Gio. The desktop has to be listening for one, which
+    on GNOME means the AppIndicator extension Ubuntu ships switched on.
+  * The recording is readable only by its owner from the first frame, and
+    stopping sends SIGINT so ffmpeg finalises the file rather than leaving
+    it truncated. --gif converts the result and keeps that instead.
+  * Recording is X11 only. Under Wayland the one route is the portal's
+    screencast, which cannot begin without somebody choosing a screen in a
+    dialog, so a hotkey cannot start one; it refuses with a message.
+
+ -- Shubshub  Thu, 17 Sep 2026 13:38:08 +1200
+
+programmers-screenshot (0.27.2) noble; urgency=medium
+
+  * The screen can be captured on a Wayland desktop that is not GNOME. The
+    capture knew only X11's root window and org.gnome.Shell.Screenshot, which
+    is GNOME's own interface, so on KDE, sway, Hyprland or COSMIC every shot
+    failed with "no X11 root access, and org.gnome.Shell.Screenshot is
+    unavailable". It now falls back to xdg-desktop-portal, which those
+    desktops provide. GNOME is unchanged: its interface is still tried first,
+    and takes the picture without a permission prompt. The file the portal
+    leaves behind is removed, as the Shell's already was.
+
+ -- Shubshub  Thu, 10 Sep 2026 15:25:30 +1200
+
+programmers-screenshot (0.27.1) noble; urgency=medium
+
+  * A clipboard helper that dies mid-copy no longer ends the run with a
+    traceback after the file was saved. The copy falls back to the GTK
+    clipboard, the same way it already did when no helper was installed.
+  * The version is written in one place, src/programmers_screenshot/cli.py.
+    build.sh, release.sh and the man page read it from there.
+  * An internal tidy, with nothing changed in how a shot is taken: one
+    reader for the config files, one way to spawn a helper process, a
+    renderer a recipe can use without building an overlay, cli.main split
+    into its steps, and dead code deleted. Every suite passes unchanged.
+  * For development: a ruff configuration, python3 tests/run.py to run every
+    suite, and a GitHub Actions workflow that lints, runs the suites under
+    Xvfb and builds the package on every push.
+
+ -- Shubshub  Fri, 04 Sep 2026 23:19:34 +1200
+
+programmers-screenshot (0.27.0) noble; urgency=medium
+
+  * --dpr FACTOR (or "dpr" in a recipe) takes window.devicePixelRatio
+    alongside --viewport. A Claude in Chrome save made at a page zoom other
+    than 100% is cropped to 1/dpr of the viewport, so the width alone landed
+    every mark a quarter short at 125%. With both numbers the scale is exact
+    at 100% and at 125%, checked against dots the page drew.
+  * The skill and --recipe-help say what a post-mortem found about Chrome
+    captures: no scroll in the capture batch, because a stale frame follows
+    one; wait two seconds after a DOM change and retry a capture timeout
+    once; a fresh active tab for a heavy page; no async wrapper in
+    javascript_tool; and how to script a nested claude --chrome -p when the
+    session has no Chrome tools of its own. --window is described as the
+    fair fallback it is.
+  * The post-mortem and its scripts are in docs/, with a synthetic stand-in
+    for the captured page.
+
+ -- Shubshub  Thu, 03 Sep 2026 13:48:24 +1200
+
+programmers-screenshot (0.26.0) noble; urgency=medium
+
+  * A browser tab is now a two-call job from Claude in Chrome. The skill and
+    --recipe-help name the handoff exactly -- one browser_batch that reads
+    window.innerWidth and the rectangles and saves the screenshot to disk,
+    then one run of --input -- and say the picture must never go through a
+    nested claude --chrome -p session, which is where an hour went.
+  * --viewport WIDTH (or "viewport" in a recipe) takes window.innerWidth and
+    works the scale out from the picture's own width, so nothing has to open
+    the file to measure it. --scale still wins when both are given.
+  * --input is quiet: no shutter, no notification and no five-minute
+    notification agent, because no screen was read. The path is still
+    printed, and the clipboard is still yours to opt out of.
+
+ -- Shubshub  Thu, 03 Sep 2026 12:24:08 +1200
+
+programmers-screenshot (0.25.0) noble; urgency=medium
+
+  * A screenshot can now be described rather than taken by hand, so that
+    something other than a person can produce one. --recipe takes JSON naming
+    a region, a delay, an output path and a list of marks: boxes, ellipses,
+    lines, arrows, numbered step badges, labels, redaction bars and
+    pixelation, in the colours and sizes the toolbar already offers. Nothing
+    is drawn until the whole recipe has been understood, so a mistake in the
+    last arrow does not leave the first three baked into a half-finished
+    image; the message names the entry and the exit status is 2.
+  * --recipe-help prints the whole reference, generated from the parser's own
+    table so it cannot go stale, and needs no display.
+  * --region X,Y,W,H captures an area with no overlay, and --delay N waits
+    before the screen is read, so a menu or a hover state can be set up first.
+    The delay works with the overlay too.
+  * --window TITLE captures one window whatever is stacked on top of it.
+    Nothing is raised and nothing is focused: under a compositor every window
+    is drawn to an offscreen pixmap of its own, so a completely buried window
+    can be photographed without disturbing it, and whatever is lying over it
+    stays out of the picture. --list-windows says what can be named. X11 only,
+    and it wants libwnck.
+  * --input FILE annotates a picture something else took, with --scale for the
+    size it came out at and --origin to move where coordinates start. This is
+    how a browser tab is done: nothing outside a browser can address a tab, so
+    the browser captures the tab it means and this annotates the result, with
+    every coordinate the page's own.
+  * --install-skill writes a Claude Code skill, so that a session in any
+    project knows the command exists and how to drive it. --uninstall-skill
+    takes it back.
+  * All of it is off until switched on, in the settings window, for the same
+    reason the update check is: a person pressing Print Screen knows what is
+    on their screen and a script does not. Annotating a picture with --input
+    is exempt, since it reads no screen at all.
+  * Fix: a stray copy of the file list had been pasted into the middle of the
+    --install-hotkey paragraph of the man page, splitting a sentence in two.
+
+ -- Shubshub  Wed, 02 Sep 2026 14:20:00 +1200
+
