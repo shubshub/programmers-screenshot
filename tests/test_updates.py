@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import time
+import types
 
 import gi
 
@@ -46,7 +47,7 @@ def main():
     state.path = lambda: os.path.join(home, "state.json")
 
     said = []
-    alerts.show = lambda *a: said.append(a)
+    alerts.show = lambda *a, **k: said.append(a + (k.get("update"),))
 
     try:
         # --------------------------------------------------------------
@@ -96,6 +97,51 @@ def main():
         state.save({})
         updates.run_check("0.21.0", lambda: ("v0.20.0", "u"))
         check("an older release is silent", not said, said)
+
+        # --------------------------------------------------------------
+        check.section("the installed package offers to update itself")
+        deb = updates.DOWNLOADS + "v0.22.0/programmers-screenshot_0.22.0_all.deb"
+        check("the release's .deb is found",
+              updates.deb_url({"assets": [
+                  {"browser_download_url": deb.replace("_all.deb", "_android.apk")},
+                  {"browser_download_url": deb}]}) == deb)
+        check("one from another host is not",
+              updates.deb_url({"assets": [{"browser_download_url":
+                  "https://evil.example/programmers-screenshot_0.22.0_all.deb"}]})
+              is None)
+        check("nor from a release with no assets",
+              updates.deb_url({}) is None and updates.deb_url({"assets": None}) is None)
+
+        real_program = updates.running_program
+        try:
+            for where, offered in ((updates.INSTALLED, deb), ("/home/x/bin/p", None)):
+                updates.running_program = lambda where=where: where
+                state.save({})
+                del said[:]
+                updates.run_check("0.21.0", lambda: ("v0.22.0", "u", deb))
+                check("run from %s, Update now is %s" % (where, "offered" if offered else "not"),
+                      said and said[0][4] == offered, said)
+        finally:
+            updates.running_program = real_program
+
+        ran, fetched = [], []
+        ok = types.SimpleNamespace(returncode=0)
+        check("installing downloads it and hands it to apt via pkexec",
+              updates.install(deb, lambda url, path: fetched.append(path),
+                              lambda cmd, **k: ran.append(cmd) or ok))
+        check("  apt gets the downloaded file",
+              ran and ran[0][:4] == ["pkexec", "apt-get", "install", "-y"]
+              and ran[0][4] == fetched[0], ran)
+        check("  which is removed afterwards", not os.path.exists(fetched[0]))
+        check("a cancelled password prompt is a failure",
+              not updates.install(deb, lambda u, p: None,
+                                  lambda c, **k: types.SimpleNamespace(returncode=126)))
+        check("a failed download is a failure",
+              not updates.install(deb, lambda u, p: (_ for _ in ()).throw(OSError()),
+                                  lambda c, **k: ok))
+        check("a URL elsewhere is refused outright",
+              not updates.install("https://evil.example/x_all.deb",
+                                  lambda u, p: None, lambda c, **k: ok))
 
         # --------------------------------------------------------------
         check.section("every failure is silent, and still counts as a check")
@@ -181,6 +227,14 @@ def main():
                       for c in plain.get_action_area().get_children()]
             check("with no link, only Close", labels == ["Close"], labels)
             plain.destroy()
+
+            offer = alerts.build({"heading": "Update available", "body": "",
+                                  "label": "Release notes", "uri": "u",
+                                  "update": "https://x/y_all.deb"})
+            labels = [c.get_label()
+                      for c in offer.get_action_area().get_children()]
+            check("with a .deb, Update now is offered", "Update now" in labels, labels)
+            offer.destroy()
 
             check("a malformed payload is refused, not crashed on",
                   alerts.run("{not json") == 1)
